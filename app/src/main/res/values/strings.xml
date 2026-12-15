@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HEX·CORE</string>
+    <string name="a11y_desc">Mostra o botão hexagonal flutuante do HEX·CORE e permite tirar prints, bloquear a tela e abrir notificações pelo menu. Não lê nem coleta o conteúdo da tela.</string>
+</resources>
