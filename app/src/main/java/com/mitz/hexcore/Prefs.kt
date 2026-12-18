@@ -104,4 +104,7 @@ object Prefs {
     fun buttonSizeDp(c: Context) = sp(c).getInt("btn_size", 54)
     fun idleAlpha(c: Context) = sp(c).getInt("idle_alpha", 55) / 100f
     fun showButton(c: Context) = sp(c).getBoolean("show_btn", true)
+    fun notifPanel(c: Context) = sp(c).getBoolean("notif_panel", true)
+    fun notifPkgs(c: Context): Set<String> = HashSet(sp(c).getStringSet("notif_pkgs", null) ?: emptySet())
+    fun setNotifPkgs(c: Context, pkgs: Set<String>) = sp(c).edit().putStringSet("notif_pkgs", HashSet(pkgs)).apply()
 }

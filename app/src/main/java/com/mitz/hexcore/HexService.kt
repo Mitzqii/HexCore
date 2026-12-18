@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityService
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -209,6 +210,15 @@ class HexService : AccessibilityService(), SharedPreferences.OnSharedPreferenceC
         override fun onCenterTap() = closeMenu()
         override fun onCenterLongPress() = closeMenu { openEditor(-1) }
         override fun onDismissRequest() = closeMenu()
+        override fun onNotifTap(item: NotifStore.Item) = closeMenu { openNotification(item) }
+        override fun onNotifLongPress(item: NotifStore.Item) {
+            HexNotifService.dismiss(item.key)
+            showHud("NOTIFICAÇÃO DESCARTADA")
+        }
+        override fun onNotifPanelTap() = closeMenu {
+            if (!NotifStore.connected) actions.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            else openEditor(-1)
+        }
         override fun onClosed() {
             removeMenu()
             btn?.showAfterMenu()
@@ -299,6 +309,25 @@ class HexService : AccessibilityService(), SharedPreferences.OnSharedPreferenceC
             }
             else -> closeMenu { actions.run(a) }
         }
+    }
+
+    /** Abre a notificação como se tivesse tocado nela na barra (cai no app se não der). */
+    private fun openNotification(item: NotifStore.Item) {
+        var ok = false
+        val pi = item.intent
+        if (pi != null) {
+            try {
+                val opts = if (Build.VERSION.SDK_INT >= 34) {
+                    ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                        .toBundle()
+                } else null
+                pi.send(this, 0, null, null, null, null, opts)
+                ok = true
+            } catch (_: Exception) {}
+        }
+        if (!ok && !actions.launchApp(item.pkg)) showHud("NÃO DEU PRA ABRIR")
+        if (item.autoCancel) HexNotifService.dismiss(item.key)
     }
 
     private fun takeScreenshot() {

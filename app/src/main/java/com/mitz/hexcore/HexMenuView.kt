@@ -22,6 +22,7 @@ import android.view.View
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -43,6 +44,9 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         fun onCenterLongPress() {}
         fun onDismissRequest() {}
         fun onClosed() {}
+        fun onNotifTap(item: NotifStore.Item) {}
+        fun onNotifLongPress(item: NotifStore.Item) {}
+        fun onNotifPanelTap() {}
     }
 
     var listener: Listener? = null
@@ -75,6 +79,26 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
     private val tmpRect = RectF()
     private val iconRect = RectF()
     private var maxDim = 0f
+
+    // ---------- colmeia decorativa (preenche os vazios) ----------
+    private val decX = FloatArray(MAX_DECOR)
+    private val decY = FloatArray(MAX_DECOR)
+    private val decRing = IntArray(MAX_DECOR)
+    private val decSeed = IntArray(MAX_DECOR)
+    private var decCount = 0
+
+    // ---------- painel de notificações ----------
+    private var notifEnabled = false
+    private val notifRect = RectF()
+    private val notifPath = Path()
+    private var notifRows = 0
+    private var notifVersion = -1
+    private var notifHasPkgs = false
+    private var nItems: List<NotifStore.Item> = emptyList()
+    private val nApp = Array(MAX_ROWS) { "" }
+    private val nLine = Array(MAX_ROWS) { "" }
+    private val nAgo = Array(MAX_ROWS) { "" }
+    private val pNotif = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = fMono; letterSpacing = 0.03f }
 
     // ---------- pintura ----------
     private val pFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -136,7 +160,12 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         if (o >= 0) {
             longFired = true
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            if (o == 0) listener?.onCenterLongPress() else listener?.onSlotLongPress(o - 1, slots[o - 1])
+            when {
+                o >= HIT_NOTIF -> nItems.getOrNull(o - HIT_NOTIF)?.let { listener?.onNotifLongPress(it) }
+                o == HIT_PANEL -> {}
+                o == 0 -> listener?.onCenterLongPress()
+                else -> listener?.onSlotLongPress(o - 1, slots[o - 1])
+            }
             pressed = -1
             invalidate()
         }
@@ -166,7 +195,13 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
             }
         }
         rebuildPaints()
-        if (width > 0) rebuildShaders(width, height)
+        notifEnabled = !editMode && Prefs.notifPanel(context)
+        notifHasPkgs = Prefs.notifPkgs(context).isNotEmpty()
+        notifVersion = -1
+        if (width > 0) {
+            layoutGeometry(width, height)
+            rebuildShaders(width, height)
+        }
         loadAppIcons()
         invalidate()
     }
@@ -236,12 +271,39 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
             val top = 40 * dp
             val panelH = 112 * dp
             val bottomReserve = 84 * dp
-            val gridTop = top + panelH + 14 * dp
-            val availH = h - gridTop - bottomReserve
-            hr = min((w - 2 * margin) / 8f, availH / 8.66f).coerceAtLeast(18 * dp)
+            val maxHr = (w - 2 * margin) / 8f
+            var gridTop = top + panelH + 10 * dp
             cx = w / 2f
+            val pw = min(w - 2 * margin, max(maxHr * 8f, 300 * dp))
+            if (notifEnabled) {
+                // o painel de notificações ganha 3 linhas; se sobrar espaço, 4; se faltar, 2
+                val avail = h - gridTop - bottomReserve
+                var rows = 3
+                var nh = NOTIF_HEAD * dp + rows * ROW_H * dp + 8 * dp
+                if (min(maxHr, (avail - nh - 10 * dp) / 8.66f) < 32 * dp) {
+                    rows = 2; nh -= ROW_H * dp
+                }
+                val spare = avail - nh - 10 * dp - min(maxHr, (avail - nh - 10 * dp) / 8.66f) * 8.66f
+                if (spare > ROW_H * dp && rows == 3) { rows = 4; nh += ROW_H * dp }
+                notifRows = rows
+                notifRect.set(cx - pw / 2f, gridTop, cx + pw / 2f, gridTop + nh)
+                val nc = 12 * dp
+                notifPath.reset()
+                notifPath.moveTo(notifRect.left, notifRect.top)
+                notifPath.lineTo(notifRect.right - nc, notifRect.top)
+                notifPath.lineTo(notifRect.right, notifRect.top + nc)
+                notifPath.lineTo(notifRect.right, notifRect.bottom)
+                notifPath.lineTo(notifRect.left + nc, notifRect.bottom)
+                notifPath.lineTo(notifRect.left, notifRect.bottom - nc)
+                notifPath.close()
+                gridTop += nh + 10 * dp
+            } else {
+                notifRows = 0
+                notifRect.setEmpty()
+            }
+            val availH = h - gridTop - bottomReserve
+            hr = min(maxHr, availH / 8.66f).coerceAtLeast(18 * dp)
             cy = gridTop + availH / 2f
-            val pw = min(w - 2 * margin, max(hr * 8f, 300 * dp))
             panel.set(cx - pw / 2f, top, cx + pw / 2f, top + panelH)
             val cut = 14 * dp
             panelPath.reset()
@@ -271,6 +333,30 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         buildHex(hexPath, rr)
         buildHex(hexInner, rr * 0.8f)
         buildHex(unitHex, 1f)
+        if (!editMode) layoutDecor(w, h, cx, cy)
+        notifVersion = -1
+    }
+
+    /** Continua a colmeia (anéis 3 a 6) só onde cabe: entre os painéis e o rodapé. */
+    private fun layoutDecor(w: Int, h: Int, cx: Float, cy: Float) {
+        decCount = 0
+        val top = (if (notifEnabled) notifRect.bottom else panel.bottom) + 4 * dp
+        val bottom = h - 90 * dp
+        val halfH = rr * 0.866f
+        val s3 = sqrt(3f)
+        for (q in -7..7) for (r in -7..7) {
+            val ring = (abs(q) + abs(r) + abs(q + r)) / 2
+            if (ring < 3 || ring > 6) continue
+            val x = cx + 1.5f * hr * q
+            val y = cy + s3 * hr * (r + q / 2f)
+            if (y - halfH < top || y + halfH > bottom) continue
+            if (x < -rr * 0.35f || x > w + rr * 0.35f) continue
+            if (decCount >= MAX_DECOR) return
+            decX[decCount] = x; decY[decCount] = y
+            decRing[decCount] = ring
+            decSeed[decCount] = ((q * 73856093) xor (r * 19349663)) and 0x7fffffff
+            decCount++
+        }
     }
 
     private fun buildHex(p: Path, r: Float) {
@@ -365,10 +451,12 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         c.drawArc(tmpRect, -t * 14f, 24f, false, pStroke)
         c.drawArc(tmpRect, 180f - t * 14f, 24f, false, pStroke)
 
+        if (!editMode) drawDecor(c, t)
         for (o in 18 downTo 0) drawHex(c, o, t)
 
         if (!editMode) {
             drawPanel(c, t)
+            drawNotifs(c, t)
             drawFooter(c, t)
         }
 
@@ -731,6 +819,10 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         secs = two(cal.get(Calendar.SECOND))
         if (!editMode) dateStr = dateFmt.format(cal.time).replace(".", "").uppercase()
         data?.refresh()
+        if (notifEnabled) {
+            if (notifVersion != NotifStore.version) refreshNotifCache()
+            for (i in nItems.indices) nAgo[i] = ago(ms - nItems[i].time)
+        }
         if (!editMode) linkLine = "LINK ▸ ESTÁVEL  RAM " + String.format(Locale.US, "%.1f/%.1fG", data?.ramUsedGb ?: 0f, data?.ramTotalGb ?: 0f)
         if (RecorderService.isRecording) {
             val el = ((SystemClock.elapsedRealtime() - RecorderService.startedAt) / 1000).toInt()
@@ -745,6 +837,10 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
     // =====================================================================
 
     private fun hit(x: Float, y: Float): Int {
+        if (notifEnabled && notifRect.contains(x, y)) {
+            val row = ((y - notifRect.top - NOTIF_HEAD * dp) / (ROW_H * dp)).toInt()
+            return if (y > notifRect.top + NOTIF_HEAD * dp && row in nItems.indices) HIT_NOTIF + row else HIT_PANEL
+        }
         val lim = hr * 0.86f
         val lim2 = lim * lim
         for (o in 0..18) {
@@ -781,8 +877,10 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
                 pressed = -1
                 if (!longFired) {
                     when {
+                        h >= HIT_NOTIF -> nItems.getOrNull(h - HIT_NOTIF)?.let { listener?.onNotifTap(it) }
+                        h == HIT_PANEL -> listener?.onNotifPanelTap()
                         h == 0 -> listener?.onCenterTap()
-                        h > 0 -> listener?.onSlotTap(h - 1, slots[h - 1])
+                        h in 1..18 -> listener?.onSlotTap(h - 1, slots[h - 1])
                         downOutside && hit(e.x, e.y) == -1 -> listener?.onDismissRequest()
                     }
                 }
@@ -849,7 +947,186 @@ class HexMenuView(context: Context, private val editMode: Boolean = false) : Vie
         }.start()
     }
 
+    // =====================================================================
+    // Colmeia decorativa
+    // =====================================================================
+
+    private fun drawDecor(c: Canvas, t: Float) {
+        for (i in 0 until decCount) {
+            val ring = decRing[i]
+            val seed = decSeed[i]
+            val d = 0.3f + (ring - 3) * 0.07f + (seed % 5) * 0.012f
+            val p = ((prog - d) / 0.35f).coerceIn(0f, 1f)
+            if (p <= 0f) continue
+            val e = cubicOut(p)
+            // onda que sai do centro e atravessa a colmeia
+            val wave = 0.5f + 0.5f * sin(t * 1.6f - ring * 0.9f)
+            c.save()
+            c.translate(decX[i], decY[i])
+            val sc = 0.6f + 0.4f * e
+            c.scale(sc, sc)
+            pFill.color = pal.a(pal.primary, (9 * e).toInt())
+            c.drawPath(hexPath, pFill)
+            pStroke.color = pal.a(pal.primary, ((26 + 22 * wave) * e).toInt())
+            pStroke.strokeWidth = 1f * dp
+            c.drawPath(hexPath, pStroke)
+            when (seed % 6) {
+                0 -> {
+                    pStroke.color = pal.a(pal.primary, (18 * e).toInt())
+                    c.drawPath(hexInner, pStroke)
+                }
+                1 -> {
+                    val blink = if (((t * 1.3f + seed % 7).toInt() % 3) == 0) 1f else 0.25f
+                    pFill.color = pal.a(pal.secondary, (70 * blink * e).toInt())
+                    c.drawCircle(0f, 0f, 2.2f * dp, pFill)
+                }
+                2 -> {
+                    pIcon.color = pal.a(pal.secondary, (50 * e).toInt())
+                    pIcon.strokeWidth = 2f * dp
+                    val ey = -rr * 0.866f + 2 * dp
+                    c.drawLine(-rr * 0.14f, ey, rr * 0.14f, ey, pIcon)
+                }
+            }
+            c.restore()
+        }
+    }
+
+    // =====================================================================
+    // Painel de notificações
+    // =====================================================================
+
+    private fun refreshNotifCache() {
+        notifVersion = NotifStore.version
+        nItems = NotifStore.snapshot().take(notifRows)
+        val textW = notifRect.width() - 14 * dp - 30 * dp - 8 * dp
+        val now = System.currentTimeMillis()
+        for (i in nItems.indices) {
+            val it = nItems[i]
+            pNotif.textSize = 9.5f * spx
+            nApp[i] = fit(it.app, textW - 40 * dp)
+            pNotif.textSize = 11.5f * spx
+            nLine[i] = fit(if (it.title.isEmpty()) it.text else if (it.text.isEmpty()) it.title else it.title + ": " + it.text, textW)
+            nAgo[i] = ago(now - it.time)
+        }
+    }
+
+    private fun fit(s: String, maxW: Float): String {
+        if (maxW <= 0f) return ""
+        val n = pNotif.breakText(s, true, maxW, null)
+        return if (n >= s.length) s else s.substring(0, (n - 1).coerceAtLeast(0)) + "…"
+    }
+
+    private fun ago(ms: Long): String {
+        val m = ms / 60000
+        return when {
+            m < 1 -> "AGORA"
+            m < 60 -> "${m}MIN"
+            m < 1440 -> "${m / 60}H"
+            else -> "${m / 1440}D"
+        }
+    }
+
+    private fun drawNotifs(c: Canvas, t: Float) {
+        if (!notifEnabled || notifRect.isEmpty) return
+        val p = ((prog - 0.12f) / 0.5f).coerceIn(0f, 1f)
+        if (p <= 0f) return
+        if (notifVersion != NotifStore.version) refreshNotifCache()
+        val e = cubicOut(p)
+        val a = (255 * e).toInt()
+        c.save()
+        c.clipRect(notifRect.left - 4 * dp, notifRect.top - 4 * dp, notifRect.right + 4 * dp,
+            notifRect.top + (notifRect.height() + 8 * dp) * e)
+
+        pFill.color = pal.a(pal.primary, (22 * e).toInt())
+        c.drawPath(notifPath, pFill)
+        pGlow.color = pal.a(pal.primary, (45 * e).toInt())
+        pGlow.strokeWidth = 5 * dp
+        c.drawPath(notifPath, pGlow)
+        pStroke.color = pal.a(pal.primary, a)
+        pStroke.strokeWidth = 1.4f * dp
+        c.drawPath(notifPath, pStroke)
+
+        val l = notifRect.left + 14 * dp
+        val r = notifRect.right - 14 * dp
+        pMono.textSize = 9 * spx
+        pMono.textAlign = Paint.Align.LEFT
+        pMono.color = pal.a(pal.text, (a * 0.8f).toInt())
+        c.drawText("受信ログ // NOTIFICAÇÕES", l, notifRect.top + 15 * dp, pMono)
+        pMono.textAlign = Paint.Align.RIGHT
+        pMono.color = pal.a(pal.secondary, a)
+        val head = when {
+            !NotifStore.connected -> "OFFLINE"
+            nItems.isEmpty() -> "00"
+            else -> (if (nItems.size < 10) "0" else "") + nItems.size + " NOVAS"
+        }
+        c.drawText(head, r, notifRect.top + 15 * dp, pMono)
+        pMono.textAlign = Paint.Align.LEFT
+
+        val msg = when {
+            !NotifStore.connected -> "ACESSO ÀS NOTIFICAÇÕES DESLIGADO ▸ TOQUE AQUI"
+            !notifHasPkgs -> "NENHUM APP ESCOLHIDO ▸ TOQUE PRA CONFIGURAR"
+            nItems.isEmpty() -> "// CANAL LIMPO. SILÊNCIO TOTAL."
+            else -> null
+        }
+        if (msg != null) {
+            pLabel.textSize = 10 * spx
+            pLabel.color = pal.a(pal.text, (a * 0.7f).toInt())
+            val blink = if ((t * 1.5f).toInt() % 2 == 0) "_" else " "
+            c.drawText(msg + blink, notifRect.centerX(), notifRect.centerY() + 10 * dp, pLabel)
+            c.restore()
+            return
+        }
+
+        val rowH = ROW_H * dp
+        for (i in nItems.indices) {
+            val it = nItems[i]
+            val top = notifRect.top + NOTIF_HEAD * dp + i * rowH
+            if (pressed == HIT_NOTIF + i) {
+                pFill.color = pal.a(pal.primary, (60 * e).toInt())
+                c.drawRect(notifRect.left + 2 * dp, top, notifRect.right - 2 * dp, top + rowH, pFill)
+            }
+            // ícone do app
+            val isz = 22 * dp
+            val iy = top + (rowH - isz) / 2f
+            val bmp = it.icon
+            if (bmp != null) {
+                iconRect.set(l, iy, l + isz, iy + isz)
+                pBmp.alpha = a
+                c.drawBitmap(bmp, null, iconRect, pBmp)
+            }
+            // pontinho piscando nas que chegaram há menos de 1 min
+            if (System.currentTimeMillis() - it.time < 60_000 && (t * 2f).toInt() % 2 == 0) {
+                pFill.color = pal.a(pal.secondary, a)
+                c.drawCircle(l - 6 * dp, top + rowH / 2f, 2.5f * dp, pFill)
+            }
+            val tx = l + isz + 8 * dp
+            pNotif.textSize = 9.5f * spx
+            pNotif.textAlign = Paint.Align.LEFT
+            pNotif.color = pal.a(pal.primary, a)
+            c.drawText(nApp[i], tx, top + 13 * dp, pNotif)
+            pNotif.textAlign = Paint.Align.RIGHT
+            pNotif.color = pal.a(pal.secondary, a)
+            c.drawText(nAgo[i], r, top + 13 * dp, pNotif)
+            pNotif.textAlign = Paint.Align.LEFT
+            pNotif.textSize = 11.5f * spx
+            pNotif.color = pal.a(Color.WHITE, (a * 0.92f).toInt())
+            c.drawText(nLine[i], tx, top + 28 * dp, pNotif)
+            if (i < nItems.size - 1) {
+                pDash.color = pal.a(pal.primary, (50 * e).toInt())
+                pDash.strokeWidth = 1 * dp
+                c.drawLine(tx, top + rowH - 1 * dp, r, top + rowH - 1 * dp, pDash)
+            }
+        }
+        c.restore()
+    }
+
     companion object {
+        private const val MAX_DECOR = 96
+        private const val MAX_ROWS = 4
+        private const val NOTIF_HEAD = 22f
+        private const val ROW_H = 34f
+        private const val HIT_PANEL = 99
+        private const val HIT_NOTIF = 100
         private const val OPEN_MS = 720f
         private const val CLOSE_MS = 300f
         private fun cubicOut(p: Float): Float { val q = 1f - p; return 1f - q * q * q }

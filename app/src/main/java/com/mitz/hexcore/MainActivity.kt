@@ -170,6 +170,21 @@ class MainActivity : Activity() {
         col.addView(sliderRow("Opacidade parado", 15, 100, (Prefs.idleAlpha(this) * 100).toInt(), "%") { Prefs.sp(this).edit().putInt("idle_alpha", it).apply() })
         col.addView(divider())
 
+        // ---- notificações ----
+        col.addView(section("05 // NOTIFICAÇÕES"))
+        col.addView(statusRow("ACESSO ÀS NOTIFICAÇÕES", { notifAccess() }, "ATIVAR") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        col.addView(switchRow("Painel de notificações no menu", Prefs.notifPanel(this)) {
+            Prefs.sp(this).edit().putBoolean("notif_panel", it).apply()
+        })
+        val chosen = Prefs.notifPkgs(this).size
+        col.addView(button(if (chosen == 0) "ESCOLHER APPS" else "ESCOLHER APPS  [$chosen]", pal.primary) { pickNotifApps() })
+        col.addView(text("Toque numa notificação no menu pra abrir. Segure pra descartar.", 11f, pal.text, fMono).apply {
+            alpha = 0.7f; setPadding(0, (6 * dp).toInt(), 0, 0)
+        })
+        col.addView(divider())
+
         col.addView(text("Mitz 7k", 22f, pal.secondary, fBlack).apply {
             gravity = Gravity.END
             setShadowLayer(10 * dp, 0f, 0f, pal.a(pal.secondary, 160))
@@ -407,6 +422,43 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun notifAccess(): Boolean = try {
+        getSystemService(android.app.NotificationManager::class.java)
+            ?.isNotificationListenerAccessGranted(ComponentName(this, HexNotifService::class.java)) == true
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun loadApps(): List<AppEntry> {
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName, ComponentName(it.activityInfo.packageName, it.activityInfo.name)) }
+            .distinctBy { it.pkg }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    private fun pickNotifApps() {
+        Thread {
+            val sel = Prefs.notifPkgs(this).toMutableSet()
+            // os já marcados aparecem primeiro
+            val apps = loadApps().sortedBy { if (it.pkg in sel) 0 else 1 }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val checked = BooleanArray(apps.size) { apps[it].pkg in sel }
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("APPS NO PAINEL")
+                    .setMultiChoiceItems(apps.map { it.label }.toTypedArray(), checked) { _, w, on ->
+                        if (on) sel += apps[w].pkg else sel -= apps[w].pkg
+                    }
+                    .setPositiveButton("SALVAR") { _, _ -> Prefs.setNotifPkgs(this, sel); buildUi() }
+                    .setNegativeButton("CANCELAR", null)
+                    .show()
+            }
+        }.start()
+    }
+
     private data class AppEntry(val label: String, val pkg: String, val component: ComponentName)
 
     private fun pickApp(i: Int) {
@@ -467,12 +519,7 @@ class MainActivity : Activity() {
         })
 
         Thread {
-            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val res = pm.queryIntentActivities(launcher, 0)
-                .filter { it.activityInfo.packageName != packageName }
-                .map { AppEntry(it.loadLabel(pm).toString(), it.activityInfo.packageName, ComponentName(it.activityInfo.packageName, it.activityInfo.name)) }
-                .distinctBy { it.pkg }
-                .sortedBy { it.label.lowercase() }
+            val res = loadApps()
             runOnUiThread {
                 all.clear(); all.addAll(res)
                 shown = all.toList()
